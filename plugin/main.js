@@ -40,7 +40,12 @@ function applyCourseNames(settings) {
 
 // #202: Hold Course-pluginets egen data.json, ikke en vaultsti under FAG_ROOT/OPGAVER_ROOT — læst
 // (aldrig skrevet) for at se om brugeren har trykket Done DER, uden om et kryds i [NOTE]-stubben.
-const HOLD_COURSE_DATA_PATH = ".obsidian/plugins/hold-course/data.json";
+// #326: the fork was renamed (hold-course#86). Preferred id first; the old id still works until the
+// rename has reached every device.
+const HC_IDS = ["its-hold-course", "hold-course"];
+const hcPluginDir = (id, config = ".obsidian") => `${config}/plugins/${id}`;
+// First id for which `has(id)` is true, else null.
+const findHcId = (has) => HC_IDS.find(has) ?? null;
 
 // Versionsmarkøren tvinger én genskrivning af alle lektionsplan-noter når frontmatter-skemaet
 // ændrer sig (se brugen i writePlanNotes), og koster ingenting bagefter. Bump den når frontmatter
@@ -595,7 +600,8 @@ const FORB_HEADING = "## Preparation";
 // checkbox-state i noten, samme adfærd som før #202.
 async function readHoldCourseData() {
   try {
-    const text = await readFromVault(HOLD_COURSE_DATA_PATH);
+    let text = null;
+    for (const id of HC_IDS) if ((text = await readFromVault(`${hcPluginDir(id)}/data.json`)) != null) break;
     return text != null ? JSON.parse(text) : null;
   } catch (err) {
     console.warn("VIAstudyWiz: kunne ikke læse Hold Courses data.json (#202):", err);
@@ -4293,11 +4299,19 @@ function forloebMirrors(data, genereret, isDir, readText) {
 // ── Hold Course-synken i drift (#242): afløser watcherens minut-tick og sync() ──
 
 const HC_API_VERSION = 1;
-const HC_ONYX_DIR = ".obsidian-onyx/plugins/hold-course";
-const HC_ONYX_DATA = `${HC_ONYX_DIR}/data.json`;
 const BOOX_TICK_MS = 60e3;
 
-const holdCourse = () => plugin.app.plugins.plugins["hold-course"];
+const holdCourseId = () => findHcId((id) => plugin.app.plugins.plugins[id]);
+const holdCourse = () => plugin.app.plugins.plugins[holdCourseId()];
+// Boox folder follows the id Mac runs; falls back to the other id if only that one exists there.
+async function booxDir(adapter) {
+  const mine = holdCourseId();
+  for (const id of [mine, ...HC_IDS.filter((i) => i !== mine)]) {
+    const dir = hcPluginDir(id, ".obsidian-onyx");
+    if (id && (await adapter.exists(`${dir}/data.json`))) return dir;
+  }
+  return null;
+}
 
 function holdCourseApi() {
   const api = holdCourse()?.api;
@@ -4449,7 +4463,9 @@ const onyxBasePath = () => `${plugin.manifest.dir}/onyx-base.json`;
 async function syncBoox() {
   const api = holdCourseApi();
   const { adapter } = plugin.app.vault;
-  if (!api || !(await adapter.exists(HC_ONYX_DATA))) return;
+  const HC_ONYX_DIR = api ? await booxDir(adapter) : null;
+  if (!HC_ONYX_DIR) return;
+  const HC_ONYX_DATA = `${HC_ONYX_DIR}/data.json`;
 
   const conflicts = (await adapter.list(HC_ONYX_DIR)).files.filter((f) => f.includes(".sync-conflict-"));
   const known = (plugin.data.knownOnyxConflicts ??= []);
@@ -4859,6 +4875,8 @@ module.exports = ItsWizPlugin;
 // Til node --test (test/_bootstrap.js): kun ren logik, ingen Obsidian/Electron.
 Object.assign(module.exports, {
   sanitizeFilename,
+  findHcId,
+  hcPluginDir,
   normalizeItslearningHost,
   filterCourses,
   migrateSelectedCourses,
