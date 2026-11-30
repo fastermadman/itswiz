@@ -2551,7 +2551,8 @@ function stemOf(name) {
 function mdTargets(rawFilePath) {
   const parts = rawFilePath.split("/");
   const i = parts.lastIndexOf("RAW", parts.length - 2);
-  const mdDir = [...parts.slice(0, i), "MD", ...parts.slice(i + 1, -1)].join("/");
+  // #330: a RAW folder can hold a character Obsidian refuses in a folder name (":" on a Mac), so the MD side is cleaned per segment.
+  const mdDir = [...parts.slice(0, i), "MD", ...parts.slice(i + 1, -1).map(stemName)].join("/");
   const title = stemName(stemOf(parts[parts.length - 1]));
   return { mdDir, md: `${mdDir}/${title}.md`, images: `${mdDir}/_attachments/${title}`, rawRoot: parts.slice(0, i + 1).join("/"), fagFolder: parts[i - 1] ?? "" };
 }

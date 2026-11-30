@@ -23,6 +23,7 @@ test('frontmatter-felter som watcheren', () => {
   assert.strictEqual(plugin.appendUsedIn(note, '12345:3'), "---\ncourse: Dansk\nlesson: \"12345:1\"\nused_in:\n  - \"12345:3\"\n  - \"12345:2\"\n---\n\nbrødtekst\n");
   assert.strictEqual(plugin.appendUsedIn(note, '12345:1'), null);
   assert.deepStrictEqual(plugin.mdTargets('§ FAG/♪ Dansk/RAW/Enhed/korte..pdf').md, '§ FAG/♪ Dansk/MD/Enhed/korte..md');
+  assert.strictEqual(plugin.mdTargets('almind/RAW/fagplaner/Praktiske:musiske fag/x.pdf').md, 'almind/MD/fagplaner/Praktiske_musiske fag/x.md'); // #330
   assert.strictEqual(plugin.errorMarkerPath('Litteratur/RAW/Bog.pdf'), 'Litteratur/RAW/.Bog.mineru-error.txt');
 });
 
