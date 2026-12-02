@@ -70,3 +70,9 @@ test('tabt å i 2-bogstavsord: fast tabel, altid b', async () => {
   const r = await p.spellcheckText('Pa dag og sa god dag det er en god dag\n' + 'det er en god dag og så\n'.repeat(10), check);
   assert.deepStrictEqual(r.findings.map((f) => [f.word, f.suggestion, f.category]), [['Pa', 'På', 'b'], ['sa', 'så', 'b']]);
 });
+
+test('danske forkortelser godkendes med og uden punktum; bl.a. holdes samlet', async () => {
+  assert.deepStrictEqual(p.spellSegments('bl.a. god dag')[0].words, ['bl.a.', 'god', 'dag']);
+  const r = await p.spellcheckText('bl.a. evt pga. dvs Kap. god dag det er en god dag\n' + 'det er en god dag og så\n'.repeat(10), check);
+  assert.deepStrictEqual(r.findings, []);
+});

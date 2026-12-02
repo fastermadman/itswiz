@@ -4882,6 +4882,9 @@ const SPELL_FOREIGN_LINE = 0.5; // linje med ≥4 ord og over halvdelen ukendte:
 const SPELL_DICT_FILE = "itswiz-ordbog.txt";
 // De eneste 2-bogstavsord der tjekkes: tabt å, altid rapporteret som b (Hunspell kender fx "pa" og "fa").
 const SPELL_LOST_A = { pa: "på", sa: "så", na: "nå", ga: "gå", fa: "få", ma: "må" };
+// Danske forkortelser, godkendt med og uden punktum (Hunspell kender de fleste kun med punktum).
+const SPELL_ABBR = new Set("bla blandt dk gt lt nt fx feks jf ca evt pga dvs ift mfl mm kl nr ibid opcit cit osv mv hhv kap pkt vha iflg mht inkl ekskl bl el tlf sml ff etc ang årh vedr bd udg red".split(" "));
+const isAbbr = (w) => SPELL_ABBR.has(w.toLowerCase().replace(/\./g, ""));
 const lostA = (w) => { const r = SPELL_LOST_A[w.toLowerCase()]; return r && (w[0] === w[0].toUpperCase() ? r[0].toUpperCase() + r[1] : r); };
 // Akkorder (Cmaj, Fism, Bbsus) og dynamik (fff, ppp, sfz) i Musik-noter.
 const SPELL_MUSIC_RE = /^(?:[A-H](?:b|is|es)?(?:m|maj|min|dim|aug|sus|add)?|f{1,4}|p{1,4}|m[fp]|sfz?|fz)$/;
@@ -4911,7 +4914,8 @@ const spellSegments = (text) => {
       .replace(/<[^>]+>/g, " ")
       .replace(/\$\$?[^$]*\$\$?/g, " ");
     // punktum med, så forkortelser (evt., bl.a.) kan slås op; 2-bogstavsord og akkorder/dynamik springes over
-    const words = (clean.match(/\p{L}{2,}\.?/gu) ?? []).filter((w) => (w.length >= 3 || SPELL_LOST_A[w.toLowerCase()]) && !SPELL_MUSIC_RE.test(w));
+    const words = (clean.match(/\p{L}+(?:\.\p{L}+)*\.?/gu) ?? []) // bl.a., f.eks. holdes samlet
+      .filter((w) => (w.replace(/\./g, "").length >= 3 || SPELL_LOST_A[w.toLowerCase()]) && !SPELL_MUSIC_RE.test(w));
     if (words.length) out.push({ line: i + 1, words });
   }
   return out;
@@ -4963,7 +4967,7 @@ const spellcheckText = async (text, sp, dict = new Set()) => {
   const bare = (w) => w.replace(/\.$/, "");
   const unique = [...new Set(segs.flatMap((s) => s.words.flatMap((w) => [w, bare(w)])))].filter((w) => !dict.has(bare(w).toLowerCase()));
   const bads = await sp.unknown(unique);
-  const isUnknown = (w) => !dict.has(bare(w).toLowerCase()) && (!!lostA(bare(w)) || (bads.has(w) && bads.has(bare(w))));
+  const isUnknown = (w) => !dict.has(bare(w).toLowerCase()) && !isAbbr(w) && (!!lostA(bare(w)) || (bads.has(w) && bads.has(bare(w))));
   const total = segs.reduce((n, s) => n + s.words.length, 0);
   const bad = segs.reduce((n, s) => n + s.words.filter(isUnknown).length, 0);
   if (total && bad / total > SPELL_FOREIGN_NOTE) return { skipped: `sandsynligvis ikke dansk (${bad}/${total} ukendte ord)`, findings: [], words: total, unknown: bad };
