@@ -65,3 +65,8 @@ test('rapportformat', () => {
 test('2-bogstavsord, akkorder og dynamik springes over', () => {
   assert.deepStrictEqual(p.spellSegments('bl dk Gm Cmaj Fism fff sfz god dag'), [{ line: 1, words: ['god', 'dag'] }]);
 });
+
+test('tabt å i 2-bogstavsord: fast tabel, altid b', async () => {
+  const r = await p.spellcheckText('Pa dag og sa god dag det er en god dag\n' + 'det er en god dag og så\n'.repeat(10), check);
+  assert.deepStrictEqual(r.findings.map((f) => [f.word, f.suggestion, f.category]), [['Pa', 'På', 'b'], ['sa', 'så', 'b']]);
+});
