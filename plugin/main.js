@@ -293,6 +293,30 @@ async function collectRangeInPage(startUnix, endUnix, courses) {
     }
   }
 
+  // Room/teacher without starred rooms (#248): the "Søg" page's endpoint lists the course events of every room
+  // the user is in, starred or not. A failure here only means no rooms this run, never a failed harvest.
+  // ponytail: one page of 500 events (about 3 months of lessons); a wider window needs paging on pageIndex.
+  let searchEvents = [];
+  try {
+    const html = await (await fetch(`${BASE}/Calendar/Schedule.aspx`, { credentials: "include" })).text();
+    const { headerName, headerValue } = JSON.parse(html.match(/antiForgeryHeaderSettings\s*=\s*(\{[^}]*\})/)[1]);
+    const day = (unix) => new Date(unix * 1000).toISOString().slice(0, 10);
+    const res = await fetch(`${BASE}/restapi/calendarevents/search/v1?pageIndex=0&pageSize=500`, {
+      method: "POST", credentials: "include",
+      headers: { "content-type": "application/json; charset=utf-8", "x-requested-with": "XMLHttpRequest", [headerName]: headerValue },
+      body: JSON.stringify({ dateFrom: day(startUnix - 86400), dateTo: day(endUnix + 86400), searchText: "", calendarEventType: 1, locationId: null }),
+    });
+    const json = await res.json();
+    searchEvents = (json.calendarEvents ?? [])
+      .filter((e) => e.categoryTitle !== "Personlig")
+      .map((e) => ({
+        planId: e.plan?.id ?? null, courseId: e.plan?.courseId ?? null, start: e.startDateTime, end: e.endDateTime,
+        text: (e.apiDescription ?? "").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, ""),
+      }));
+  } catch (err) {
+    console.warn("ItsWiz: could not fetch course events for rooms:", err);
+  }
+
   return {
     courses,
     events: events.map((e) => ({ ...e, parsedDescription: parseDescription(e.apiDescriptionPlainText ?? "") })),
@@ -300,7 +324,34 @@ async function collectRangeInPage(startUnix, endUnix, courses) {
     orphanPlans,
     okCourseIds,
     tasks,
+    searchEvents,
   };
+}
+
+// ── Room/teacher from the course-event search (#248) ──
+const searchLine = (text, label) => text.match(new RegExp(`^${label}\\s*(.*)$`, "m"))?.[1].trim() ?? "";
+// "DD-MM-YYYY HH:MM" -> "YYYY-MM-DDTHH:MM" (wall clock, same as plan.start.slice(0, 16)).
+const dkWallClock = (v) => { const m = /^(\d\d)-(\d\d)-(\d{4}) (\d\d:\d\d)$/.exec(v ?? ""); return m ? `${m[3]}-${m[2]}-${m[1]}T${m[4]}` : ""; };
+
+// Fills plan.room/teacher where the plan has none. A search event is tied to a plan by plan id when it has one,
+// otherwise by the largest time overlap on the same day (the lesson's planner time can differ from the room's).
+function fillRoomsFromSearch(result, searchEvents) {
+  const evs = (searchEvents ?? []).map((e) => ({ ...e, s: dkWallClock(e.start), e: dkWallClock(e.end), room: searchLine(e.text, "Lokale/Room:"), teacher: searchLine(e.text, "Underviser/Teacher:") })).filter((e) => e.room || e.teacher);
+  for (const [key, plan] of Object.entries({ ...result.plans, ...result.orphanPlans })) {
+    if (!plan || plan.room) continue;
+    const [courseId, planId] = key.split(":");
+    let hit = evs.find((e) => e.planId != null && String(e.planId) === planId && String(e.courseId) === courseId);
+    if (!hit && plan.start && plan.stop) {
+      const ps = plan.start.slice(0, 16), pe = plan.stop.slice(0, 16);
+      let best = 0;
+      for (const e of evs) {
+        if (e.planId != null || e.s.slice(0, 10) !== ps.slice(0, 10)) continue;
+        const overlap = new Date(`${[e.e, pe].sort()[0]}Z`) - new Date(`${[e.s, ps].sort()[1]}Z`);
+        if (overlap > best) { best = overlap; hit = e; }
+      }
+    }
+    if (hit) { plan.room = hit.room; plan.teacher ||= hit.teacher; }
+  }
 }
 
 // Fil-download: to kæder, begge fra 05-api-reference.md. Elementets side åbnes i en skjult fane;
@@ -1665,7 +1716,11 @@ function lessonEvent(key, plan, colors) {
   }
   const mats = (plan.elements ?? []).filter((el) => el.typeName !== "Arbejdsopgave");
   if (mats.length) parts.push(`<p><b>Materialer</b></p><ul>${mats.map((el) => `<li>${itslLink(el.url, el.title)}</li>`).join("")}</ul>`);
-  return { key, title: calendarTitle(plan.courseName, colors, topic, title), description: parts.join(""), start: plan.start.slice(0, 19), end: plan.stop.slice(0, 19) };
+  // The personal event has no place field and the iCal feed no LOCATION, so the room goes in the text.
+  const base = calendarTitle(plan.courseName, colors, topic, title);
+  const where = [plan.room && `Lokale: ${plan.room}`, plan.teacher && `Underviser: ${plan.teacher}`].filter(Boolean).join(" · ");
+  if (where) parts.unshift(`<p><b>${escapeHtml(where)}</b></p>`);
+  return { key, title: plan.room ? `${base} · 📍 ${plan.room}` : base, description: parts.join(""), start: plan.start.slice(0, 19), end: plan.stop.slice(0, 19) };
 }
 
 function taskEvent(task, colors) {
@@ -2096,7 +2151,9 @@ async function collect(startUnix, endUnix) {
   const allCourses = await inPageLoggedIn(fetchCourseCardsInPage);
   const courses = filterCourses(allCourses, plugin.data.settings.selectedCourses);
   if (!courses.length) return { allCourses, courses, events: [], plans: {}, orphanPlans: {}, okCourseIds: [], tasks: [] };
-  return { allCourses, ...(await inPageLoggedIn(collectRangeInPage, startUnix, endUnix, courses)) };
+  const harvest = await inPageLoggedIn(collectRangeInPage, startUnix, endUnix, courses);
+  fillRoomsFromSearch(harvest, harvest.searchEvents);
+  return { allCourses, ...harvest };
 }
 
 // Ukendte kursuskoder fra en høst tilføjes til indstillingen courseNames med tomt navn (= den rå
@@ -4942,6 +4999,7 @@ Object.assign(module.exports, {
   extractAssignmentFile,
   taskId,
   calendarItems,
+  fillRoomsFromSearch,
   calendarActions,
   parseFrontmatter,
   fieldLines,
