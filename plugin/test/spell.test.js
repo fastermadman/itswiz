@@ -20,7 +20,7 @@ test('mojibake: Ă-mønstre rettes, lange først', () => {
 
 test('segmentering springer frontmatter, kode, links, citater over', () => {
   const t = '---\ntitle: Fejlx\n---\nen `kodex` [[Linkx]] [tekstx](http://x.dk) https://y.dk god\n```\nkodeblokx\n```\n> citatx\ndag';
-  assert.deepStrictEqual(p.spellSegments(t), [{ line: 4, words: ['en', 'god'] }, { line: 9, words: ['dag'] }]);
+  assert.deepStrictEqual(p.spellSegments(t), [{ line: 4, words: ['god'] }, { line: 9, words: ['dag'] }]);
 });
 
 test('tabt ø: varianter', () => {
@@ -44,7 +44,7 @@ test('kategorier: tabt ø, entydig, flere forslag = kun rapport', async () => {
 test('sprogtjek: note over 15 % ukendt springes over; fremmed linje springes over', async () => {
   const no = await p.spellcheckText('Det var ikke noen fortelling i begynnelsen', check);
   assert.match(no.skipped, /ikke dansk/);
-  const t = 'det er en god dag og så\n'.repeat(5) + 'the quick brown fox jumps\n';
+  const t = 'det er en god dag og så\n'.repeat(10) + 'the quick brown fox jumps\n';
   const r = await p.spellcheckText(t, check);
   assert.strictEqual(r.skipped, null);
   assert.strictEqual(r.skippedLines, 1);
@@ -60,4 +60,8 @@ test('brugerordbog fjerner navne', async () => {
 test('rapportformat', () => {
   const s = p.formatSpellReport('a.md', { skipped: null, findings: [{ line: 3, word: 'Sporg', suggestion: 'Spørg', category: 'b' }], skippedLines: 0, words: 10, unknown: 1 }, 12);
   assert.strictEqual(s, '## a.md  (12 ms, 10 ord, 1 ukendte)\n3\tSporg → Spørg\tb tabt ø\n');
+});
+
+test('2-bogstavsord, akkorder og dynamik springes over', () => {
+  assert.deepStrictEqual(p.spellSegments('bl dk Gm Cmaj Fism fff sfz god dag'), [{ line: 1, words: ['god', 'dag'] }]);
 });

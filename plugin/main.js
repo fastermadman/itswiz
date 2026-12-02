@@ -4880,6 +4880,8 @@ const MOJIBAKE_RULES = [["Ă¥", "å"], ["Ă¸", "ø"], ["Ă¦", "æ"], ["Ă", "
 const SPELL_FOREIGN_NOTE = 0.15; // over 15 % ukendte ord: sandsynligvis ikke dansk (norsk Tove Nicolaisen: 26 %, dansk OCR: under 6 %)
 const SPELL_FOREIGN_LINE = 0.5; // linje med ≥4 ord og over halvdelen ukendte: fremmedsprog/usikker, spring over
 const SPELL_DICT_FILE = "itswiz-ordbog.txt";
+// Akkorder (Cmaj, Fism, Bbsus) og dynamik (fff, ppp, sfz) i Musik-noter.
+const SPELL_MUSIC_RE = /^(?:[A-H](?:b|is|es)?(?:m|maj|min|dim|aug|sus|add)?|f{1,4}|p{1,4}|m[fp]|sfz?|fz)$/;
 
 const fixMojibake = (text) => {
   let count = 0;
@@ -4905,8 +4907,9 @@ const spellSegments = (text) => {
       .replace(/\b(?:https?:\/\/|www\.)\S+/g, " ")
       .replace(/<[^>]+>/g, " ")
       .replace(/\$\$?[^$]*\$\$?/g, " ");
-    const words = clean.match(/\p{L}{2,}\.?/gu); // punktum med, så forkortelser (evt., bl.a.) kan slås op
-    if (words) out.push({ line: i + 1, words });
+    // punktum med, så forkortelser (evt., bl.a.) kan slås op; 2-bogstavsord og akkorder/dynamik springes over
+    const words = (clean.match(/\p{L}{3,}\.?/gu) ?? []).filter((w) => !SPELL_MUSIC_RE.test(w));
+    if (words.length) out.push({ line: i + 1, words });
   }
   return out;
 };
