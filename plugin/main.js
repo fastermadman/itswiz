@@ -4937,7 +4937,8 @@ const runHunspell = (words, mode = "-a", bin = "hunspell") => new Promise((resol
 
 // Hunspell-adapter: unknown(words) → Set af ukendte ord, suggest(words) → Map ord→forslag.
 // Forslag huskes (de er langsomme: ~80 ms/ord i da_DK); ord over SPELL_SUGGEST_MAX tegn får ingen forslag.
-const SPELL_SUGGEST_MAX = 20;
+const SPELL_SUGGEST_MAX = 15;
+const SPELL_SUGGEST_LIMIT = 60;
 const hunspellChecker = (bin) => {
   const memo = new Map();
   return {
@@ -4971,7 +4972,9 @@ const spellcheckText = async (text, sp, dict = new Set()) => {
   const allVariants = [...new Set([...variants.values()].flat())];
   const badVariants = await sp.unknown(allVariants);
   const hitsOf = (w) => variants.get(w).filter((v) => !badVariants.has(v));
-  const sugg = await sp.suggest(words.filter((w) => hitsOf(w).length !== 1));
+  // ponytail: højst SPELL_SUGGEST_LIMIT ord pr. note får forslag (hyppigste først); resten står som c uden forslag.
+  const count = (w) => kept.filter((k) => k.word === w).length;
+  const sugg = await sp.suggest(words.filter((w) => hitsOf(w).length !== 1).sort((x, y) => count(y) - count(x)).slice(0, SPELL_SUGGEST_LIMIT));
   const findings = kept.map(({ line, word }) => {
     const hits = hitsOf(word);
     if (hits.length === 1) return { line, word, suggestion: hits[0], category: "b" };
