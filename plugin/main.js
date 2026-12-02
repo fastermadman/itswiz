@@ -4997,7 +4997,8 @@ async function spellcheckActiveNote() {
   if (!file || file.extension !== "md") return new Notice("ItsWiz: åbn en note først");
   const t0 = Date.now();
   let fixed = 0;
-  await app.vault.process(file, (text) => { const r = fixMojibake(text); fixed = r.count; return r.text; });
+  if ((await app.vault.cachedRead(file)).includes("Ă")) // rør kun filen når der er noget at rette
+    await app.vault.process(file, (text) => { const r = fixMojibake(text); fixed = r.count; return r.text; });
   const dictFile = app.vault.getAbstractFileByPath(SPELL_DICT_FILE);
   const dict = dictFile ? parseUserDict(await app.vault.cachedRead(dictFile)) : new Set();
   let check = hunspellChecker("/opt/homebrew/bin/hunspell");
