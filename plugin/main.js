@@ -4886,6 +4886,14 @@ const SPELL_LOST_A = { pa: "på", sa: "så", na: "nå", ga: "gå", fa: "få", ma
 const SPELL_ABBR = new Set("bla blandt dk gt lt nt fx feks jf ca evt pga dvs ift mfl mm kl nr ibid opcit cit osv mv hhv kap pkt vha iflg mht inkl ekskl bl el tlf sml ff etc ang årh vedr bd udg red".split(" "));
 // Talesprog og svensk/norsk: aldrig a/b, kun c (sån→son var det hyppigste forkerte a-forslag).
 const SPELL_SPEECH = new Set("sån hva när blir bli göre visst mmm ska nåt inte och är jag ikkje ikk såd sånn nåh ka ik".split(" "));
+// Højst ét bogstav indsat/slettet/byttet (a-forslag skal være så tæt på).
+const editDist1 = (a, b) => {
+  a = a.toLowerCase(); b = b.toLowerCase();
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0; while (i < a.length && a[i] === b[i]) i++;
+  let j = 0; while (j < a.length - i && j < b.length - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
+  return a.length - i - j <= 1 && b.length - i - j <= 1;
+};
 const isAbbr = (w) => SPELL_ABBR.has(w.toLowerCase().replace(/\./g, ""));
 const lostA = (w) => { const r = SPELL_LOST_A[w.toLowerCase()]; return r && (w[0] === w[0].toUpperCase() ? r[0].toUpperCase() + r[1] : r); };
 // Akkorder (Cmaj, Fism, Bbsus) og dynamik (fff, ppp, sfz) i Musik-noter.
@@ -4914,6 +4922,7 @@ const spellSegments = (text) => {
       .replace(/!?\[[^\]]*\]\([^)]*\)/g, " ")
       .replace(/\b(?:https?:\/\/|www\.)\S+/g, " ")
       .replace(/<[^>]+>/g, " ")
+      .replace(/&#?\w+;/g, " ")
       .replace(/\$\$?[^$]*\$\$?/g, " ");
     // punktum med, så forkortelser (evt., bl.a.) kan slås op; 2-bogstavsord og akkorder/dynamik springes over
     const words = (clean.match(/\p{L}+(?:\.\p{L}+)*\.?/gu) ?? []) // bl.a., f.eks. holdes samlet
@@ -4992,7 +5001,8 @@ const spellcheckText = async (text, sp, dict = new Set()) => {
     const hits = hitsOf(word);
     if (hits.length === 1) return { line, word, suggestion: hits[0], category: "b" };
     const s = sugg.get(word) ?? [];
-    return s.length === 1 ? { line, word, suggestion: s[0], category: "a" } : { line, word, suggestion: s.slice(0, 3).join(" / "), category: "c" };
+    const sure = s.length === 1 && editDist1(word, s[0]) && word !== word.toUpperCase(); // ikke VERSALER
+    return sure ? { line, word, suggestion: s[0], category: "a" } : { line, word, suggestion: s.slice(0, 3).join(" / "), category: "c" };
   });
   return { skipped: null, findings, skippedLines, words: total, unknown: bad };
 };
@@ -5037,6 +5047,7 @@ Object.assign(module.exports, {
   parseHunspell,
   runHunspell,
   hunspellChecker,
+  editDist1,
   spellcheckText,
   formatSpellReport,
   parseUserDict,

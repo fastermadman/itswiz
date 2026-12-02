@@ -82,3 +82,16 @@ test('talesprog/nabosprog giver kun c', async () => {
   const r = await p.spellcheckText('sån god dag det er en god dag\n' + 'det er en god dag og så\n'.repeat(10), sp);
   assert.deepStrictEqual(r.findings.map((f) => [f.word, f.category]), [['sån', 'c']]);
 });
+
+test('editDist1', () => {
+  assert.ok(p.editDist1('orskellige', 'forskellige'));
+  assert.ok(p.editDist1('samiet', 'samlet'));
+  assert.ok(!p.editDist1('Zatmari', 'Maritza'));
+  assert.ok(!p.editDist1('Babelsmyten', 'Skabelsesmyten'));
+});
+
+test('a kun ved afstand 1 og ikke for versaler; HTML-entiteter fjernes', async () => {
+  const sp = { ...check, suggest: async (w) => new Map(w.map((x) => [x, [{ samiet: 'samlet', BUVM: 'BUM', Zatmari: 'Maritza' }[x]]])) };
+  const r = await p.spellcheckText('samiet BUVM Zatmari &quot; god dag det er en god dag\n' + 'det er en god dag og så\n'.repeat(12), sp);
+  assert.deepStrictEqual(r.findings.map((f) => [f.word, f.category]), [['samiet', 'a'], ['BUVM', 'c'], ['Zatmari', 'c']]);
+});
