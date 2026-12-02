@@ -1720,7 +1720,7 @@ function lessonEvent(key, plan, colors) {
   const base = calendarTitle(plan.courseName, colors, topic, title);
   const where = [plan.room && `Lokale: ${plan.room}`, plan.teacher && `Underviser: ${plan.teacher}`].filter(Boolean).join(" · ");
   if (where) parts.unshift(`<p><b>${escapeHtml(where)}</b></p>`);
-  return { key, title: plan.room ? `${base} · 📍 ${plan.room}` : base, description: parts.join(""), start: plan.start.slice(0, 19), end: plan.stop.slice(0, 19) };
+  return { key, title: plan.room ? `${base} · ${plan.room}` : base, description: parts.join(""), start: plan.start.slice(0, 19), end: plan.stop.slice(0, 19) };
 }
 
 function taskEvent(task, colors) {

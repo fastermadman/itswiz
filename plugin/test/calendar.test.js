@@ -89,7 +89,7 @@ test('lokale (#248): fra søgningens kursusevents, via plan-id eller tidsoverlap
   plugin.fillRoomsFromSearch(none, [ev({ start: '14-10-2026 12:30', end: '14-10-2026 15:45' })]);
   assert.strictEqual(none.plans['1:12'].room, undefined);
   const [it] = items({ '1:11': byTime.plans['1:11'] });
-  assert.ok(it.title.endsWith(' · 📍 A207 Teori'));
+  assert.ok(it.title.endsWith(' · A207 Teori'));
   assert.ok(it.description.startsWith('<p><b>Lokale: A207 Teori · Underviser: JTHY</b></p>'));
   assert.strictEqual(items()[0].title, 'Dansk: Når børn synger');
 });
