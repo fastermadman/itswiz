@@ -76,3 +76,9 @@ test('danske forkortelser godkendes med og uden punktum; bl.a. holdes samlet', a
   const r = await p.spellcheckText('bl.a. evt pga. dvs Kap. god dag det er en god dag\n' + 'det er en god dag og så\n'.repeat(10), check);
   assert.deepStrictEqual(r.findings, []);
 });
+
+test('talesprog/nabosprog giver kun c', async () => {
+  const sp = { ...check, suggest: async (w) => new Map(w.map((x) => [x, ['son']])) };
+  const r = await p.spellcheckText('sån god dag det er en god dag\n' + 'det er en god dag og så\n'.repeat(10), sp);
+  assert.deepStrictEqual(r.findings.map((f) => [f.word, f.category]), [['sån', 'c']]);
+});

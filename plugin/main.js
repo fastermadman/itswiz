@@ -4884,6 +4884,8 @@ const SPELL_DICT_FILE = "itswiz-ordbog.txt";
 const SPELL_LOST_A = { pa: "på", sa: "så", na: "nå", ga: "gå", fa: "få", ma: "må" };
 // Danske forkortelser, godkendt med og uden punktum (Hunspell kender de fleste kun med punktum).
 const SPELL_ABBR = new Set("bla blandt dk gt lt nt fx feks jf ca evt pga dvs ift mfl mm kl nr ibid opcit cit osv mv hhv kap pkt vha iflg mht inkl ekskl bl el tlf sml ff etc ang årh vedr bd udg red".split(" "));
+// Talesprog og svensk/norsk: aldrig a/b, kun c (sån→son var det hyppigste forkerte a-forslag).
+const SPELL_SPEECH = new Set("sån hva när blir bli göre visst mmm ska nåt inte och är jag ikkje ikk såd sånn nåh ka ik".split(" "));
 const isAbbr = (w) => SPELL_ABBR.has(w.toLowerCase().replace(/\./g, ""));
 const lostA = (w) => { const r = SPELL_LOST_A[w.toLowerCase()]; return r && (w[0] === w[0].toUpperCase() ? r[0].toUpperCase() + r[1] : r); };
 // Akkorder (Cmaj, Fism, Bbsus) og dynamik (fff, ppp, sfz) i Musik-noter.
@@ -4986,6 +4988,7 @@ const spellcheckText = async (text, sp, dict = new Set()) => {
   const count = (w) => kept.filter((k) => k.word === w).length;
   const sugg = await sp.suggest(words.filter((w) => hitsOf(w).length !== 1).sort((x, y) => count(y) - count(x)).slice(0, SPELL_SUGGEST_LIMIT));
   const findings = kept.map(({ line, word }) => {
+    if (SPELL_SPEECH.has(word.toLowerCase())) return { line, word, suggestion: "talesprog/nabosprog", category: "c" };
     const hits = hitsOf(word);
     if (hits.length === 1) return { line, word, suggestion: hits[0], category: "b" };
     const s = sugg.get(word) ?? [];
