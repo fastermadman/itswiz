@@ -4877,7 +4877,7 @@ class ItsWizPlugin extends Plugin {
 // Forbehold: rigtige ord med forkert betydning (hvad/hvid) fanges ikke; navne/fagudtryk giver falske alarmer.
 
 const MOJIBAKE_RULES = [["Ă¥", "å"], ["Ă¸", "ø"], ["Ă¦", "æ"], ["Ă", "Å"]];
-const SPELL_FOREIGN_NOTE = 0.3; // over 30 % ukendte ord: sandsynligvis ikke dansk
+const SPELL_FOREIGN_NOTE = 0.15; // over 15 % ukendte ord: sandsynligvis ikke dansk (norsk Tove Nicolaisen: 26 %, dansk OCR: under 6 %)
 const SPELL_FOREIGN_LINE = 0.5; // linje med ≥4 ord og over halvdelen ukendte: fremmedsprog/usikker, spring over
 const SPELL_DICT_FILE = "itswiz-ordbog.txt";
 
@@ -4905,7 +4905,7 @@ const spellSegments = (text) => {
       .replace(/\b(?:https?:\/\/|www\.)\S+/g, " ")
       .replace(/<[^>]+>/g, " ")
       .replace(/\$\$?[^$]*\$\$?/g, " ");
-    const words = clean.match(/\p{L}{2,}/gu);
+    const words = clean.match(/\p{L}{2,}\.?/gu); // punktum med, så forkortelser (evt., bl.a.) kan slås op
     if (words) out.push({ line: i + 1, words });
   }
   return out;
@@ -4921,50 +4921,63 @@ const lostOVariants = (word) => {
   return [...set];
 };
 
-// hunspell -a: én resultatlinje pr. ord (vi sender ét ord pr. linje).
+// hunspell -a: én resultatlinje pr. ord (vi sender ét ord pr. linje) → Map ord→forslag.
 const parseHunspell = (stdout, words) => {
   const res = stdout.split("\n").slice(1).filter((l) => l !== "");
-  const map = new Map();
-  words.forEach((w, i) => {
-    const r = res[i] ?? "";
-    if (/^[*+-]/.test(r)) map.set(w, { ok: true, sugg: [] });
-    else map.set(w, { ok: false, sugg: r.startsWith("&") ? r.split(": ")[1].split(", ") : [] });
-  });
-  return map;
+  return new Map(words.map((w, i) => [w, (res[i] ?? "").startsWith("&") ? res[i].split(": ")[1].split(", ") : []]));
 };
 
-const runHunspell = (words, bin = "hunspell") => new Promise((resolve, reject) => {
-  if (!words.length) return resolve("@\n");
-  const child = require("child_process").execFile(bin, ["-a", "-i", "utf-8", "-d", "da_DK"], { maxBuffer: 64 * 1024 * 1024 },
+// mode "-l": skriv kun ukendte ord (hurtigt); "-a": med forslag (langsomt, kun til de ord der rapporteres).
+const runHunspell = (words, mode = "-a", bin = "hunspell") => new Promise((resolve, reject) => {
+  if (!words.length) return resolve(mode === "-a" ? "@\n" : "");
+  const child = require("child_process").execFile(bin, [mode, "-i", "utf-8", "-d", "da_DK"], { maxBuffer: 64 * 1024 * 1024 },
     (err, stdout) => (err ? reject(err) : resolve(stdout)));
-  child.stdin.end(words.map((w) => `^${w}`).join("\n") + "\n");
+  child.stdin.end(words.map((w) => (mode === "-a" ? `^${w}` : w)).join("\n") + "\n");
 });
 
-// check(words) → Map ord→{ok, sugg}; dict = Set af små-bogstav-ord fra brugerordbogen.
-const spellcheckText = async (text, check, dict = new Set()) => {
+// Hunspell-adapter: unknown(words) → Set af ukendte ord, suggest(words) → Map ord→forslag.
+// Forslag huskes (de er langsomme: ~80 ms/ord i da_DK); ord over SPELL_SUGGEST_MAX tegn får ingen forslag.
+const SPELL_SUGGEST_MAX = 20;
+const hunspellChecker = (bin) => {
+  const memo = new Map();
+  return {
+    unknown: async (w) => new Set((await runHunspell(w, "-l", bin)).split("\n").filter(Boolean)),
+    suggest: async (w) => {
+      const todo = w.filter((x) => !memo.has(x) && x.length <= SPELL_SUGGEST_MAX);
+      for (const [k, v] of parseHunspell(await runHunspell(todo, "-a", bin), todo)) memo.set(k, v);
+      return new Map(w.map((x) => [x, memo.get(x) ?? []]));
+    },
+  };
+};
+
+// sp = {unknown, suggest}; dict = Set af små-bogstav-ord fra brugerordbogen.
+const spellcheckText = async (text, sp, dict = new Set()) => {
   const segs = spellSegments(text);
-  const unique = [...new Set(segs.flatMap((s) => s.words))].filter((w) => !dict.has(w.toLowerCase()));
-  const first = await check(unique);
-  const unknown = unique.filter((w) => !first.get(w)?.ok);
-  const variants = new Map(unknown.map((w) => [w, lostOVariants(w)]));
-  const second = await check([...new Set([...variants.values()].flat())]);
-  const isUnknown = (w) => !dict.has(w.toLowerCase()) && !first.get(w)?.ok;
+  const bare = (w) => w.replace(/\.$/, "");
+  const unique = [...new Set(segs.flatMap((s) => s.words.flatMap((w) => [w, bare(w)])))].filter((w) => !dict.has(bare(w).toLowerCase()));
+  const bads = await sp.unknown(unique);
+  const isUnknown = (w) => !dict.has(bare(w).toLowerCase()) && bads.has(w) && bads.has(bare(w));
   const total = segs.reduce((n, s) => n + s.words.length, 0);
   const bad = segs.reduce((n, s) => n + s.words.filter(isUnknown).length, 0);
   if (total && bad / total > SPELL_FOREIGN_NOTE) return { skipped: `sandsynligvis ikke dansk (${bad}/${total} ukendte ord)`, findings: [], words: total, unknown: bad };
-  const findings = [];
   let skippedLines = 0;
-  for (const s of segs) {
+  const kept = segs.flatMap((s) => {
     const u = s.words.filter(isUnknown);
-    if (s.words.length >= 4 && u.length / s.words.length > SPELL_FOREIGN_LINE) { skippedLines++; continue; }
-    for (const word of u) {
-      const hits = variants.get(word).filter((v) => second.get(v)?.ok);
-      const sugg = first.get(word).sugg;
-      if (hits.length === 1) findings.push({ line: s.line, word, suggestion: hits[0], category: "b" });
-      else if (sugg.length === 1) findings.push({ line: s.line, word, suggestion: sugg[0], category: "a" });
-      else findings.push({ line: s.line, word, suggestion: sugg.slice(0, 3).join(" / "), category: "c" });
-    }
-  }
+    if (s.words.length >= 4 && u.length / s.words.length > SPELL_FOREIGN_LINE) return (skippedLines++, []);
+    return u.map((word) => ({ line: s.line, word: bare(word) }));
+  });
+  const words = [...new Set(kept.map((k) => k.word))];
+  const variants = new Map(words.map((w) => [w, lostOVariants(w)]));
+  const allVariants = [...new Set([...variants.values()].flat())];
+  const badVariants = await sp.unknown(allVariants);
+  const hitsOf = (w) => variants.get(w).filter((v) => !badVariants.has(v));
+  const sugg = await sp.suggest(words.filter((w) => hitsOf(w).length !== 1));
+  const findings = kept.map(({ line, word }) => {
+    const hits = hitsOf(word);
+    if (hits.length === 1) return { line, word, suggestion: hits[0], category: "b" };
+    const s = sugg.get(word) ?? [];
+    return s.length === 1 ? { line, word, suggestion: s[0], category: "a" } : { line, word, suggestion: s.slice(0, 3).join(" / "), category: "c" };
+  });
   return { skipped: null, findings, skippedLines, words: total, unknown: bad };
 };
 
@@ -4987,9 +5000,9 @@ async function spellcheckActiveNote() {
   await app.vault.process(file, (text) => { const r = fixMojibake(text); fixed = r.count; return r.text; });
   const dictFile = app.vault.getAbstractFileByPath(SPELL_DICT_FILE);
   const dict = dictFile ? parseUserDict(await app.vault.cachedRead(dictFile)) : new Set();
-  let check = async (w) => parseHunspell(await runHunspell(w, "/opt/homebrew/bin/hunspell"), w);
+  let check = hunspellChecker("/opt/homebrew/bin/hunspell");
   let note = "";
-  try { await check(["test"]); } catch { check = async () => new Map(); note = "Ingen Hunspell: kun tegnregler kørt.\n"; }
+  try { await check.unknown(["test"]); } catch { check = { unknown: async () => new Set(), suggest: async () => new Map() }; note = "Ingen Hunspell: kun tegnregler kørt.\n"; }
   const r = await spellcheckText(await app.vault.cachedRead(file), check, dict);
   const modal = new Modal(app);
   modal.contentEl.createEl("h3", { text: "ItsWiz: stavekontrol" });
@@ -5006,6 +5019,7 @@ Object.assign(module.exports, {
   lostOVariants,
   parseHunspell,
   runHunspell,
+  hunspellChecker,
   spellcheckText,
   formatSpellReport,
   parseUserDict,

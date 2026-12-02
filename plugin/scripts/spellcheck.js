@@ -15,7 +15,7 @@ const dict = oi >= 0 ? p.parseUserDict(fs.readFileSync(args.splice(oi, 2)[1], 'u
 const files = args.flatMap((d) => fs.readdirSync(d, { recursive: true }).map((f) => path.join(d, f)))
   .filter((f) => f.endsWith('.md') && f.split(path.sep).includes('MD') && !f.split(path.sep).some((s) => s.startsWith('.')));
 
-const check = async (w) => p.parseHunspell(await p.runHunspell(w), w);
+const check = p.hunspellChecker('hunspell');
 
 (async () => {
   const freq = new Map(); // ord → {n, notes:Set}
