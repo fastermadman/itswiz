@@ -75,3 +75,21 @@ test('afleveringsopgaver aflyses aldrig', () => {
   const m = { 'opgave:7': { eventId: 8, start: '2026-10-20T11:30:00', end: '2026-10-20T12:00:00', hash: 'h' } };
   assert.deepStrictEqual(run([], m, existingOf(8), []), []);
 });
+
+test('lokale (#248): fra søgningens kursusevents, via plan-id eller tidsoverlap, og ind i eventets titel og beskrivelse', () => {
+  const text = 'Lokale/Room: A207 Teori\nUnderviser/Teacher: JTHY\nFag/Subject: X';
+  const ev = (over) => ({ planId: null, courseId: null, start: '13-10-2026 12:30', end: '13-10-2026 15:45', text, ...over });
+  const byId = { plans: { '39550:10': plan() }, orphanPlans: {} };
+  plugin.fillRoomsFromSearch(byId, [ev({ planId: 10, courseId: 39550, start: '01-01-2026 08:00', end: '01-01-2026 09:00' })]);
+  assert.strictEqual(byId.plans['39550:10'].room, 'A207 Teori');
+  const byTime = { plans: { '1:11': plan() }, orphanPlans: {} };
+  plugin.fillRoomsFromSearch(byTime, [ev({ start: '14-10-2026 12:30', end: '14-10-2026 15:45' }), ev()]);
+  assert.strictEqual(byTime.plans['1:11'].teacher, 'JTHY');
+  const none = { plans: { '1:12': plan() }, orphanPlans: {} };
+  plugin.fillRoomsFromSearch(none, [ev({ start: '14-10-2026 12:30', end: '14-10-2026 15:45' })]);
+  assert.strictEqual(none.plans['1:12'].room, undefined);
+  const [it] = items({ '1:11': byTime.plans['1:11'] });
+  assert.ok(it.title.endsWith(' · 📍 A207 Teori'));
+  assert.ok(it.description.startsWith('<p><b>Lokale: A207 Teori · Underviser: JTHY</b></p>'));
+  assert.strictEqual(items()[0].title, 'Dansk: Når børn synger');
+});
