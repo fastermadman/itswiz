@@ -3084,49 +3084,144 @@ function pageRanges(pages) {
   return ranges;
 }
 
-// Returnerer én zip pr. bid, i sideorden.
-async function mineruConvert(token, fileName, dataId, bytes) {
-  const ranges = fileName.toLowerCase().endsWith(".pdf") ? pageRanges(pdfPageCount(bytes)) : null;
-  const files = ranges
-    ? ranges.map((r, i) => ({ name: fileName, data_id: `${dataId.slice(0, 120)}-${i + 1}`, page_ranges: r }))
-    : [{ name: fileName, data_id: dataId }];
-  if (ranges) console.log(`ItsWiz: ${fileName} sendes i ${ranges.length} bidder (${ranges.join(", ")})`);
-  const resp = await mineruRequest(token, "POST", "/file-urls/batch", { files, model_version: "vlm" });
-  if (resp.code !== 0) throw new MineruError(`file-urls/batch failed: ${JSON.stringify(resp)}`);
+// #262: files waiting for MinerU share one file-urls/batch call, so MinerU works on them at the same time.
+const MINERU_BATCH_LINKS = 50; // MinerU's maximum per call
+const MINERU_BATCH_BYTES = 300e6; // ponytail: the upload payloads of one batch are held in memory until uploaded
+const BATCH_IDLE_MS = 5e3; // files that arrive one by one (sync, download) still end up in the same batch
+const POLL_MAX_ERRORS = 3;
+
+// Runs one task at a time, in call order.
+function serial() {
+  let tail = Promise.resolve();
+  return (task) => {
+    const run = tail.then(task);
+    tail = run.catch(() => {});
+    return run;
+  };
+}
+
+// items: [{ name, bytes, ranges, resolve, reject }]. Each item is settled on its own, as soon as MinerU is done with
+// it: resolve gets one zip per page range (#211), in page order. io: { request, upload, download, sleep }.
+async function mineruBatch(items, io) {
+  try {
+    await runBatch(items, io);
+  } catch (err) {
+    items.forEach((item) => item.reject(err)); // no-op for the items that are already settled
+  }
+}
+
+async function runBatch(items, io) {
+  const files = [];
+  items.forEach((item, i) => {
+    item.ids = (item.ranges ?? [null]).map((range, k) => {
+      const data_id = `itswiz-${i}-${k}`;
+      files.push(range ? { name: item.name, data_id, page_ranges: range } : { name: item.name, data_id });
+      return data_id;
+    });
+  });
+  const resp = await io.request("POST", "/file-urls/batch", { files, model_version: "vlm" });
+  if (resp.code !== 0) {
+    if (items.length === 1) throw new MineruError(`file-urls/batch failed: ${JSON.stringify(resp)}`);
+    // MinerU refused the whole call: one by one, so only the file it objects to is marked as failed.
+    for (const item of items) await mineruBatch([item], io);
+    return;
+  }
   const { batch_id: batchId, file_urls: uploadUrls } = resp.data;
 
-  for (const uploadUrl of uploadUrls) {
+  const pending = new Set();
+  let next = 0;
+  for (const item of items) {
+    const urls = uploadUrls.slice(next, (next += item.ids.length));
+    try {
+      for (const url of urls) await io.upload(url, item.bytes, item.name);
+      pending.add(item);
+    } catch (err) {
+      item.reject(err);
+    }
+    item.bytes = null;
+  }
+
+  // The timeout counts from the last file that finished, not from the start of the batch.
+  const timeout = () => POLL_TIMEOUT_MS * Math.max(1, ...[...pending].map((item) => item.ids.length));
+  let deadline = Date.now() + timeout();
+  let errors = 0;
+  while (pending.size) {
+    if (Date.now() >= deadline) throw new Error(`timeout after ${timeout() / 1000}s`);
+    let results;
+    try {
+      results = (await io.request("GET", `/extract-results/batch/${batchId}`)).data.extract_result;
+      errors = 0;
+    } catch (err) {
+      if (++errors === POLL_MAX_ERRORS) throw err;
+      await io.sleep(POLL_INTERVAL_MS);
+      continue;
+    }
+    const byId = new Map(results.map((r, n) => [r.data_id ?? files[n]?.data_id, r]));
+    for (const item of [...pending]) {
+      const own = item.ids.map((id) => byId.get(id));
+      const failed = own.find((r) => r?.state === "failed");
+      if (failed) item.reject(new MineruError(`MinerU error: ${failed.err_msg}`));
+      else if (own.every((r) => r?.state === "done")) {
+        try {
+          const zips = [];
+          for (const r of own) zips.push(await io.download(r.full_zip_url));
+          item.resolve(zips);
+        } catch (err) {
+          item.reject(err);
+        }
+      } else continue;
+      pending.delete(item);
+      deadline = Date.now() + timeout();
+    }
+    if (pending.size) await io.sleep(POLL_INTERVAL_MS);
+  }
+}
+
+const uploadOneAtATime = serial();
+
+const mineruIo = (token) => ({
+  request: (method, path, body) => mineruRequest(token, method, path, body),
+  upload: (url, bytes, name) => uploadOneAtATime(async () => {
     for (let attempt = 1; ; attempt++) {
       try {
-        const put = await withTimeout(requestUrl({ url: uploadUrl, method: "PUT", body: bytes, throw: false }), UPLOAD_TIMEOUT_MS, "upload");
+        const put = await withTimeout(requestUrl({ url, method: "PUT", body: bytes, throw: false }), UPLOAD_TIMEOUT_MS, "upload");
         if (put.status >= 400) throw new Error(`upload HTTP ${put.status}`);
-        break;
+        return;
       } catch (err) {
         if (attempt === UPLOAD_RETRIES) throw err;
-        console.warn(`ItsWiz: upload-forsøg ${attempt}/${UPLOAD_RETRIES} for ${fileName} fejlede (${err.message}) — prøver igen om ${UPLOAD_RETRY_BACKOFF_MS / 1000}s`);
+        console.warn(`ItsWiz: upload-forsøg ${attempt}/${UPLOAD_RETRIES} for ${name} fejlede (${err.message}) — prøver igen om ${UPLOAD_RETRY_BACKOFF_MS / 1000}s`);
         await sleep(UPLOAD_RETRY_BACKOFF_MS);
       }
     }
-  }
+  }),
+  download: async (url) => {
+    const zip = await withTimeout(requestUrl({ url, throw: false }), 120e3, "zip-download");
+    if (zip.status >= 400) throw new Error(`zip-download HTTP ${zip.status}`);
+    return zip.arrayBuffer;
+  },
+  sleep,
+});
 
-  const deadline = Date.now() + POLL_TIMEOUT_MS * files.length;
-  while (Date.now() < deadline) {
-    const results = (await mineruRequest(token, "GET", `/extract-results/batch/${batchId}`)).data.extract_result;
-    const failed = results.find((r) => r.state === "failed");
-    if (failed) throw new MineruError(`MinerU error: ${failed.err_msg}`);
-    if (results.length === files.length && results.every((r) => r.state === "done")) {
-      const byId = new Map(results.map((r) => [r.data_id, r]));
-      const zips = [];
-      for (const f of files) {
-        const zip = await withTimeout(requestUrl({ url: (byId.get(f.data_id) ?? results[zips.length]).full_zip_url, throw: false }), 120e3, "zip-download");
-        if (zip.status >= 400) throw new Error(`zip-download HTTP ${zip.status}`);
-        zips.push(zip.arrayBuffer);
-      }
-      return zips;
-    }
-    await sleep(POLL_INTERVAL_MS);
-  }
-  throw new Error(`timeout after ${(POLL_TIMEOUT_MS * files.length) / 1000}s`);
+let nextBatch = [];
+let batchTimer = null;
+
+function flushBatch() {
+  clearTimeout(batchTimer);
+  if (!nextBatch.length) return;
+  const items = nextBatch;
+  nextBatch = [];
+  console.log(`ItsWiz: ${items.length} file(s) in one MinerU batch`);
+  mineruBatch(items, mineruIo(mineruToken()));
+}
+
+// Resolves with one zip per page range, in page order.
+function mineruConvert(fileName, bytes) {
+  const ranges = fileName.toLowerCase().endsWith(".pdf") ? pageRanges(pdfPageCount(bytes)) : null;
+  if (ranges) console.log(`ItsWiz: ${fileName} sendes i ${ranges.length} bidder (${ranges.join(", ")})`);
+  const links = (item) => item.ranges?.length ?? 1;
+  const total = (count) => nextBatch.reduce((n, item) => n + count(item), 0);
+  if (total(links) + (ranges?.length ?? 1) > MINERU_BATCH_LINKS || total((item) => item.bytes.byteLength) + bytes.byteLength > MINERU_BATCH_BYTES) flushBatch();
+  return new Promise((resolve, reject) => nextBatch.push({ name: fileName, bytes, ranges, resolve, reject }));
 }
 
 // Samme mappe som watcheren, så dens zips genbruges (#99). Fejer forældede filer ved skrivning.
@@ -3413,7 +3508,14 @@ async function writeNote(file, { body, sektion, images, converter }) {
   if (protect) console.log(`ItsWiz: highlights i ${mdName} — ny konvertering skrevet til ${destMd.slice(destMd.lastIndexOf("/") + 1)} (#42)`);
 }
 
-async function processDocument(file, { force = false } = {}) {
+// Notes are written one at a time (folders, used_in: and PDFable pass 2), although MinerU works on many files at once.
+const writeOneAtATime = serial();
+// #262: MD path / RAW branch + digest -> promise, for the files that are at MinerU right now.
+const atMineru = new Map();
+
+// waiting: called when the file only waits for MinerU, so the queue can prepare the next one. Without it (a single
+// forced conversion) the file is sent at once.
+async function processDocument(file, { force = false, waiting } = {}) {
   const t = mdTargets(file.path);
   const marker = errorMarkerPath(file.path);
   if (!force && ((await existsInVault(t.md)) || (await plugin.app.vault.adapter.exists(normalizePath(marker))))) return;
@@ -3423,8 +3525,13 @@ async function processDocument(file, { force = false } = {}) {
   const action = gateConversion(file.path, file.extension, conv, decided, { force });
   if (action === "skip") return;
   if (!conv?.ask && plugin.data.convPending?.[file.path]) await setPending(file.path, false);
-  const bytes = await plugin.app.vault.readBinary(file);
+  let bytes = await plugin.app.vault.readBinary(file);
   const digest = sha256(bytes);
+
+  // A file with the same note or the same bytes is at MinerU: look again when it is done.
+  const keys = [t.md, `${t.rawRoot}|${file.extension}|${digest}`];
+  const twin = !force && keys.map((k) => atMineru.get(k)).find(Boolean);
+  if (twin) return void twin.then(() => queueConversion(file));
 
   if (!force) {
     const originalMd = await existingConversion(file, bytes, digest);
@@ -3438,6 +3545,7 @@ async function processDocument(file, { force = false } = {}) {
   }
   if (action === "ask") return setPending(file.path, true);
 
+  let release;
   try {
     // #275: _attachments/ holds one copy per converted file, never overwritten (annotations made on it
     // would be lost), so pass 1 is only needed on a cache hit when that file is still missing.
@@ -3480,21 +3588,28 @@ async function processDocument(file, { force = false } = {}) {
     if (zips) console.log(`ItsWiz: cache-hit, springer MinerU over: ${file.name}`);
     else {
       console.log(`ItsWiz: uploader til MinerU: ${file.name}${oneBit ? ` (1-bit, ${oneBit.byteLength} B; original ${bytes.byteLength} B)` : ` (${bytes.byteLength} B)`}`);
-      // #250: MinerU afviser data_id over 128 bytes.
-      const dataId = Buffer.from(stemName(file.basename)).subarray(0, 128).toString("utf8").replace(/�+$/, "");
-      zips = await mineruConvert(mineruToken(), file.name, dataId, oneBit ?? bytes);
+      const done = new Promise((resolve) => (release = resolve));
+      keys.forEach((k) => atMineru.set(k, done));
+      const sent = mineruConvert(file.name, oneBit ?? bytes);
+      bytes = null; // read again below, so a whole batch of originals is not held while MinerU works
+      if (waiting) waiting();
+      else flushBatch();
+      zips = await sent;
       writeCache(digest, zips);
     }
-    const parts = zips.map(unzip);
-    await writeConversion(file, parts);
-    if (needCopy) {
-      // A scanned PDF gets pass 2 (text layer + colour figures); anything else (a digital PDF, docx, pptx, or
-      // a failed pass 2) gets a plain copy of the original, so it can be read when RAW is not synced.
-      const layouts = oneBit && layoutsOf(parts);
-      const reading = layouts ? await pdfable(file, bytes, layouts) : null;
-      await writeVaultFile(copyPath, reading ?? bytes);
-      console.log(`ItsWiz: ${reading ? `læsekopi (${reading.byteLength} B)` : `kopi af originalen (${bytes.byteLength} B)`} skrevet til ${copyPath}`);
-    }
+    await writeOneAtATime(async () => {
+      bytes ??= await plugin.app.vault.readBinary(file);
+      const parts = zips.map(unzip);
+      await writeConversion(file, parts);
+      if (needCopy) {
+        // A scanned PDF gets pass 2 (text layer + colour figures); anything else (a digital PDF, docx, pptx, or
+        // a failed pass 2) gets a plain copy of the original, so it can be read when RAW is not synced.
+        const layouts = oneBit && layoutsOf(parts);
+        const reading = layouts ? await pdfable(file, bytes, layouts) : null;
+        await writeVaultFile(copyPath, reading ?? bytes);
+        console.log(`ItsWiz: ${reading ? `læsekopi (${reading.byteLength} B)` : `kopi af originalen (${bytes.byteLength} B)`} skrevet til ${copyPath}`);
+      }
+    });
     // En gammel fejlmarkør (fx fra før opdelingen, #211) må ikke stå tilbage, når MD'en findes.
     if (await plugin.app.vault.adapter.exists(normalizePath(marker))) await plugin.app.vault.adapter.remove(normalizePath(marker));
     console.log(`ItsWiz: færdig: ${file.name}`);
@@ -3507,6 +3622,11 @@ async function processDocument(file, { force = false } = {}) {
     }
     console.error(`ItsWiz: fejl ved ${file.name}: ${err.message}`);
     await plugin.app.vault.adapter.write(normalizePath(marker), err.message);
+  } finally {
+    if (release) {
+      keys.forEach((k) => atMineru.delete(k));
+      release();
+    }
   }
 }
 
@@ -3628,8 +3748,9 @@ async function openWaitingFiles() {
   new WaitingFilesModal(plugin.app, files).open();
 }
 
-// Én fil ad gangen, som watcheren: MinerU-kø og upload-båndbredde deles alligevel.
+// Files are prepared (hash, PDFable) one at a time; the wait for MinerU is shared (#262).
 let conversionQueue = Promise.resolve();
+let preparing = 0;
 const queuedConversions = new Set();
 
 function isConvertible(file) {
@@ -3641,12 +3762,20 @@ async function queueConversion(file) {
   const useText = pdfableText || textActionSet(conversion, plugin.data.convDecided);
   if (!enableConversion || !(mineruToken() || useText || /^(docx|pptx)$/i.test(file.extension)) || !isConvertible(file) || queuedConversions.has(file.path)) return;
   queuedConversions.add(file.path);
+  preparing++;
+  clearTimeout(batchTimer);
   conversionQueue = conversionQueue
-    .then(() => processDocument(file))
-    .catch((err) => console.error(`ItsWiz: konvertering af ${file.path} fejlede:`, err))
-    .finally(() => {
-      queuedConversions.delete(file.path);
-      if (!queuedConversions.size) reportConversions();
+    .then(() => new Promise((next) => {
+      processDocument(file, { waiting: next })
+        .catch((err) => console.error(`ItsWiz: konvertering af ${file.path} fejlede:`, err))
+        .finally(() => {
+          queuedConversions.delete(file.path);
+          if (!queuedConversions.size) reportConversions();
+          next();
+        });
+    }))
+    .then(() => {
+      if (!--preparing) batchTimer = setTimeout(flushBatch, BATCH_IDLE_MS);
     });
 }
 
@@ -5098,6 +5227,8 @@ module.exports = ItsWizPlugin;
 
 // Til node --test (test/_bootstrap.js): kun ren logik, ingen Obsidian/Electron.
 Object.assign(module.exports, {
+  mineruBatch,
+  MineruError,
   fixMojibake,
   spellSegments,
   lostOVariants,
