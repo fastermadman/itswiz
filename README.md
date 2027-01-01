@@ -148,3 +148,5 @@ node --test plugin/test/*.test.js
 git config core.hooksPath .githooks   # once: pre-push runs the tests
 ```
 
+Click-through tests in a real Obsidian: see [e2e/README.md](e2e/README.md).
+
